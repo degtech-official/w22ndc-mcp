@@ -447,6 +447,11 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.ok((await call(host,'send_order',{gameId,unitId:'blue-collector',
     order:{type:'REFIT',targetUnitId:'blue-scout'}})).isError);
   assert.equal(view.arena.systems.shop.lines.length,1);
+  const bay=view.arena.workshop.layout.bays[0];
+  assert.deepEqual(view.arena.systems.shop.lines[0].exit,bay.exit);
+  assert.deepEqual(view.arena.workshop.exit,bay.exit);
+  assert.deepEqual(view.arena.systems.shop.lines[0].blocking,[]);
+  assert.equal(view.arena.workshop.layout.reserved.depthMeters,33.2);
   assert.equal(view.arena.systems.units['blue-scout'].flare,true);
   assert.ok(!view.arena.systems.units['red-scout']);
   const checkResult=async (tool,params,expected)=>{
@@ -571,9 +576,9 @@ test('range orders keep their route, and direct fire waits for the real shot', {
     await collect('TAKE',{pileId:1});
     await collect('PUT_CARGO');
   }
-  for(const [x,y] of [[49,34],[28,34],[21,11],[16,11]])await move('collector',x,y);
+  for(const [x,y] of [[49,34],[28,34],[21,11],[20,11]])await move('collector',x,y);
   await collect('UNLOAD');
-  await move('collector',16,7);
+  await move('collector',20,7);
   await action('workshop','ASSEMBLE',{},'ASSEMBLED');
   await move('scout',60,31);
   await move('scout',74,30);

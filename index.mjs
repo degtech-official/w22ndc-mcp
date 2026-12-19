@@ -163,7 +163,7 @@ register('next_mission','Запросить переход после побед
     return result.completed ? result : {...result, mission:result.objectives[0].id};
   });
 const locatorPath = unitId => '/locators/' + encodeURIComponent(unitId);
-register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. WebSocket доступен с первой миссии. all получает снимок, ws ждёт следующий кадр. Прямая связь с центром или другим локатором возможна в пределах любого из двух радиусов. У кучи видна верхняя деталь top, после сканирования — contents. Радиус обзора летающего локатора растёт с высотой. В FFA compact=true передаёт состав, склад и systems в одной группе на кадр. Объединяйте piles и drones по ID. Доступно наблюдателю.',
+register('observe_side','Карта своей стороны: список обзоров с видимыми дронами, деталями, оптическим радиусом, маршрутами и тиком каждого локатора. WebSocket доступен с первой миссии. all получает снимок, ws ждёт следующий кадр. Прямая связь с центром или другим локатором возможна в пределах любого из двух радиусов. У кучи видна верхняя деталь top, после сканирования — contents. Радиус обзора летающего локатора растёт с высотой. В FFA compact=true передаёт состав, склад и systems в одной группе на кадр. Объединяйте piles и drones по ID. Геометрия своего цеха передана в workshop.layout. Здание, склад и вся площадка для пяти линий FFA указаны в building, storage и reserved. В bays находятся номера линий, места, ворота и выезды. Доступно наблюдателю.',
   {gameId:id,channel:z.enum(['all','ws']).default('all'),compact:z.boolean().default(false)},
   ({gameId,channel,compact},s)=>channel==='ws'?wave(game,'side',{gameId,compact},s):
       game.player(gameId,'/locators/observations'+(compact?'?compact=true':''),'GET',undefined,s),true);
@@ -201,7 +201,7 @@ register('cancel_orders','Отменить все выполняемые и ож
 register('ffa_economy','Цены 42 видов деталей FFA. price.m и price.e задают стоимость в металле и электронике. cut и make указаны в тиках по 1/60 с. Для unique нужен сохранённый оригинал того же вида. Фактический возврат каждой детали смотрите в arena.workshop.stock[].recovery.',{},
   (_,s)=>game.request('public/ffa/economy','GET',undefined,undefined,s),true);
 const workshopChannel=z.enum(['http','ws']).default('http').describe('В FFA для ASSEMBLE и новых действий доступны оба канала. В кампании и для ASSEMBLE_COLLECTOR используйте http.');
-register('workshop_action','В цехе ASSEMBLE резервирует конкретные ID. В FFA передайте семь ID для EXTEND или INSTALL_RECYCLER. RECYCLE принимает один ID, FABRICATE один ключ из ffa_economy. Запрашивайте итог по orderId. В arena.systems.shop видны параллельные линии, запасы и переработка. При занятом выходе готовая сборка ждёт. Освободите workshop.blocking или отмените резерв.',
+register('workshop_action','В цехе ASSEMBLE резервирует конкретные ID. В FFA передайте семь ID для EXTEND или INSTALL_RECYCLER. RECYCLE принимает один ID, FABRICATE один ключ из ffa_economy. Запрашивайте итог по orderId. В arena.systems.shop видны параллельные линии, запасы и переработка. У каждой линии свои ворота. В lines проверяйте exit и blocking. Статус blocked означает, что готовая машина ждёт выезда. Другие линии продолжают работу.',
   {gameId:id,transport:workshopChannel,action:z.discriminatedUnion('type',[
     z.strictObject({type:z.literal('DEPLOY_COLLECTOR')}),
     z.strictObject({type:z.literal('ASSEMBLE_COLLECTOR'),partIds}),
