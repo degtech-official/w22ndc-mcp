@@ -102,7 +102,11 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,40);
+  assert.equal(tools.length,35);
+  assert.ok(!tools.some(t=>t.name.startsWith('camera_') || t.name==='latest_photo'));
+  const props=name=>tools.find(tool=>tool.name===name).inputSchema.properties;
+  assert.ok(!Object.hasOwn(props('create_match'),'debug'));
+  assert.deepEqual(props('create_game').mission.enum,['recon','assembly','training-range','wave-speedlink','part-condition','recovery']);
   const variants=tools.find(t=>t.name==='send_order').inputSchema.properties.order.oneOf;
   assert.deepEqual(variants.filter(v=>v.properties.type.const==='REARM').map(v=>v.required),
     [['type'],['type','targetUnitId','partIds']]);
@@ -204,10 +208,12 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   const plan=await ok(mcp,'send_order',{...target,order:{type:'GO',target:{x:x+17,y:y+30}}});
   const queue=await ok(mcp,'get_queue',target);
   assert.ok([queue.current,...queue.queue].some(o=>o?.id===plan.orderId));
+  assert.ok([...queue.running,...queue.queue].some(o=>o.id===plan.orderId));
   assert.ok((await ok(mcp,'edit_queue',{...target,edit:{action:'CLEAR'}})).updated);
   const empty=await ok(mcp,'get_queue',target);
   assert.equal(empty.current,null);
   assert.deepEqual(empty.queue,[]);
+  assert.deepEqual(empty.running,[]);
   const assembly = await session('assembly');
   assert.ok((await ok(mcp,'workshop_action',{gameId:assembly,action:{type:'DEPLOY_COLLECTOR'}})).orderId);
   const collector={gameId:assembly,unitId:'collector'};
@@ -233,6 +239,7 @@ test('released artifact against an isolated W22NDC game', {skip:!process.env.W22
   }
   const snapshot = await ok(mcp,'speedlink_snapshot',drone);
   assert.ok(snapshot.groups.length);
+  assert.equal(snapshot.weapon,undefined);
   const pos = (await ok(mcp,'scan_locator',drone)).locator.position;
   assert.ok((await ok(mcp,'send_order',{...drone,transport:'ws',order:{type:'GO',target:{x:pos.x+2,y:pos.y}}})).orderId);
   assert.ok((await ok(mcp,'cancel_orders',{...drone,transport:'ws'})).cancelled);
@@ -391,54 +398,6 @@ test('campaign player transfers the only seat and keeps the map', {skip:!process
   assert.equal(denied.structuredContent.status,401);
 });
 
-test('camera JPEG, video and campaign transition', {skip:!process.env.W22_TEST_SERVER}, async t => {
-  const server = process.env.W22_TEST_SERVER;
-  const dir = await localFolder(t);
-  const mcp = await client(t,server,dir);
-  const {gameId} = await ok(mcp,'create_game',{mission:'camera-training'});
-  const view = () => ok(mcp,'scan_locator',{gameId,unitId:'relay'});
-  async function fly(target) {
-    const {orderId} = await ok(mcp,'send_order',{gameId,unitId:'relay',order:{type:'GO',target}});
-    for (let i=0;i<100;i++) {
-      const result = await call(mcp,'get_order_outcome',{gameId,orderId});
-      if (!result.isError) {
-        assert.equal(result.structuredContent.outcome,'ARRIVED');
-        return view();
-      }
-      await new Promise(resolve => setTimeout(resolve,100));
-    }
-    assert.fail('No flight outcome');
-  }
-  const targetIn = state => state.objects.find(item=>item.kind==='TARGET');
-  let state = await fly({...((await view()).locator.position),z:10});
-  for (let step=0;step<3 && !targetIn(state);step++) state = await fly({x:state.locator.position.x+12,y:state.locator.position.y});
-  const target = targetIn(state);
-  assert.ok(target);
-  const x = target.position.x - state.locator.position.x, y = target.position.y - state.locator.position.y;
-  await ok(mcp,'camera_aim',{gameId,yawDegrees:Math.atan2(y,x)*180/Math.PI,
-    pitchDegrees:Math.atan2(target.altitudeMeters-state.locator.altitudeMeters,Math.hypot(x,y))*180/Math.PI});
-  const photo = await call(mcp,'camera_photo',{gameId});
-  assert.ok(!photo.isError,JSON.stringify(photo.structuredContent));
-  assert.ok(Number.isSafeInteger(photo.structuredContent.tick));
-  assert.equal(photo.content.find(item => item.type === 'image').mimeType,'image/jpeg');
-  const stopped = call(mcp,'camera_video',{gameId,durationMs:10000});
-  for (let attempt=0;attempt<30 && !(await view()).locator.camera.streaming;attempt++) await new Promise(r=>setTimeout(r,100));
-  assert.equal((await ok(mcp,'camera_video_stop',{gameId})).stopping,true);
-  assert.equal((await stopped).structuredContent.reason,'stopped');
-  for (let attempt=0;attempt<30 && (await view()).locator.camera.streaming;attempt++) await new Promise(r=>setTimeout(r,100));
-  const stream = await call(mcp,'camera_video',{gameId,durationMs:8000});
-  assert.ok(!stream.isError,JSON.stringify(stream.structuredContent));
-  assert.ok(stream.structuredContent.frames > 1);
-  assert.ok(stream.content.some(item => item.type === 'image'));
-  assert.equal((await ok(mcp,'get_game',{gameId})).phase,'SUCCEEDED');
-  const [next, same] = await Promise.all([ok(mcp,'next_mission',{gameId,fromMission:'camera-training'}),ok(mcp,'next_mission',{gameId,fromMission:'camera-training'})]);
-  assert.equal(next.mission,'recovery');
-  assert.equal(next.gameId,gameId);
-  assert.deepEqual(same,next);
-  assert.equal((await ok(mcp,'get_game',{gameId:next.gameId})).objectives[0].id,'recovery');
-});
-
-
 test('FFA four seats, explicit host launch and side-specific observations', {skip:!process.env.W22_TEST_SERVER}, async t => {
   const server=process.env.W22_TEST_SERVER;
   const host=await client(t,server,await localFolder(t));
@@ -457,7 +416,6 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.equal(view.arena.mapWidth,768);
   assert.equal(view.arena.units.length,2);
   assert.equal(view.arena.units.find(u=>u.id==='blue-collector').model.parts.filter(k=>k==='manipulator').length,2);
-  assert.ok((await call(host,'camera_video',{gameId,debug:true,durationMs:250})).isError);
   assert.equal(view.arena.workshop.blueprints.LARGE.buildSeconds,60);
   for (const channel of ['all','ws']) {
     const {observations}=await ok(host,'observe_side',{gameId,channel,compact:true});
@@ -527,28 +485,6 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.equal((await ok(host,'get_game',{gameId})).winner,'BLUE');
 });
 
-test('create, aim and read the private FFA debug stream through MCP', {skip:!process.env.W22_TEST_SERVER}, async t => {
-  const server=process.env.W22_TEST_SERVER;
-  const host=await client(t,server,await localFolder(t));
-  const guest=await client(t,server,await localFolder(t));
-  const {gameId,roomCode}=await ok(host,'create_match',{mode:'ffa',debug:true});
-  await ok(guest,'join_room',{roomCode});
-  await ok(host,'start_match',{gameId});
-  assert.equal((await ok(host,'get_game',{gameId})).debug,true);
-  await ok(host,'camera_aim',{gameId,yawDegrees:45,pitchDegrees:-20});
-  const video=await ok(host,'camera_video',{gameId,debug:true,durationMs:400});
-  assert.ok(video.frames>=2);
-  assert.equal(video.scene.unitId,'blue-debug-scout');
-  assert.equal(video.scene.camera.yawDegrees,45);
-  const q=video.scene.objects.find(item=>item.shape.id==='unit:blue-collector').orientation;
-  assert.ok(Math.abs(Math.hypot(q.x,q.y,q.z,q.w)-1)<1e-5);
-  assert.ok(video.scene.objects.some(item => item.team==='BLUE' && item.model?.xsHull && item.model?.battery));
-  assert.ok(!(await ok(host,'public_rooms',{})).rooms.some(room => room.id===gameId));
-  const remote=await ok(guest,'camera_video',{gameId,debug:true,durationMs:250});
-  assert.equal(remote.scene.unitId,'red-debug-scout');
-  await ok(guest,'disconnect_center',{gameId});
-});
-
 test('named campaign waits for confirmation, then launches', {skip:!process.env.W22_TEST_SERVER}, async t => {
   const host=await client(t,process.env.W22_TEST_SERVER,await localFolder(t));
   const maps=await ok(host,'room_maps',{});
@@ -591,4 +527,71 @@ test('invitation HTML joins the intended seat without a browser', {
     assert.equal((await ok(agent,'get_game',{gameId})).phase,'WAITING');
     await ok(agent,'list_slots',{gameId});
   }
+});
+
+test('range orders keep their route, and direct fire waits for the real shot', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const mcp=await client(t,process.env.W22_TEST_SERVER,await localFolder(t));
+  const {gameId}=await ok(mcp,'create_game',{mission:'training-range'});
+  const combat={gameId,unitId:'combat'};
+  const scout={gameId,unitId:'scout'};
+  async function send(unitId,order) {
+    const ws=unitId==='combat'||unitId==='scout';
+    const result=unitId==='workshop' ? await ok(mcp,'workshop_action',{gameId,action:order})
+        : await ok(mcp,'send_order',{gameId,unitId,order,transport:ws?'ws':'http'});
+    return result.orderId;
+  }
+  async function wait(id,expected) {
+    for(let i=0;i<180;i++) {
+      const result=await call(mcp,'get_order_outcome',{gameId,orderId:id});
+      if(!result.isError) {
+        assert.equal(result.structuredContent.outcome,expected,'order '+id);
+        return;
+      }
+      assert.equal(result.structuredContent.status,404);
+      await new Promise(resolve=>setTimeout(resolve,125));
+    }
+    assert.fail('Timed out waiting for order '+id);
+  }
+  const action=async(unit,type,params={},expected='DONE')=>wait(await send(unit,{type,...params}),expected);
+  const move=async(unit,x,y)=>action(unit,'GO',{target:{x,y}},'ARRIVED');
+  const collect=(type,params)=>action('collector',type,params);
+  await move('scout',26,36);
+  await move('scout',40,36);
+  await ok(mcp,'report_locator',scout);
+  await action('workshop','DEPLOY_COLLECTOR');
+  for(const [x,y] of [[28,34],[49,34],[49.6,24]])await move('collector',x,y);
+  await collect('FACE_PILE',{pileId:1});
+  await collect('TAKE',{pileId:1});
+  await collect('TURN',{headingRadians:-Math.PI/2});
+  await collect('PUT_GROUND');
+  await collect('FACE_PILE',{pileId:1});
+  await collect('TAKE',{pileId:1});
+  await collect('HITCH');
+  for(let i=0;i<6;i++) {
+    await collect('TAKE',{pileId:1});
+    await collect('PUT_CARGO');
+  }
+  for(const [x,y] of [[49,34],[28,34],[21,11],[16,11]])await move('collector',x,y);
+  await collect('UNLOAD');
+  await move('collector',16,7);
+  await action('workshop','ASSEMBLE',{},'ASSEMBLED');
+  await move('scout',60,31);
+  await move('scout',74,30);
+  await ok(mcp,'report_locator',{...scout,transport:'ws'});
+  for(const [x,y] of [[21,16],[24.5,25],[28,34],[38,34],[49,34],[56,39.5],[63,45],[62,32],[75,32]])
+    await move('combat',x,y);
+  const before=await ok(mcp,'speedlink_snapshot',combat);
+  assert.equal(before.weapon.lastShotTick,null);
+  const direct=await ok(mcp,'speedlink_fire',combat);
+  assert.ok(direct.lastShotTick>before.tick && direct.released);
+  const fired=await ok(mcp,'speedlink_snapshot',combat);
+  assert.equal(fired.weapon.lastShotTick,direct.lastShotTick);
+  const route=await send('combat',{type:'GO',target:{x:84,y:33}});
+  await action('combat','FIRE',{},'HIT');
+  const remaining=await ok(mcp,'get_queue',combat);
+  assert.ok(remaining.running.some(o=>o.id===route));
+  await wait(route,'ARRIVED');
+  const end=await ok(mcp,'speedlink_fire',combat);
+  assert.ok(end.lastShotTick>direct.lastShotTick && end.released);
+  assert.equal((await ok(mcp,'get_game',{gameId})).phase,'SUCCEEDED');
 });

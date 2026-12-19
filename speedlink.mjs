@@ -38,6 +38,14 @@ function scanResult(tick, rows) {
   }))};
 }
 
+
+export function weaponReading(groups) {
+  const row=groups.find(([group]) => group===128)?.[1]?.[0];
+  if (!row) return undefined;
+  const [,yaw,pitch,shot]=row;
+  return {weaponHeadingRadians:yaw/1e6,weaponElevationRadians:pitch/1e6,lastShotTick:shot<0?null:shot};
+}
+
 // Each operation owns its socket, client ID and request IDs. Closing it releases its control lease.
 export async function wave(game, operation, input, signal) {
   const {gameId, unitId} = input;
@@ -73,7 +81,26 @@ export async function wave(game, operation, input, signal) {
       if (operation === 'cancel') send([33, 2, unitId]);
       if (operation === 'snapshot') send([3, 2, unitId, 0, input.mask, 1]);
       if (operation === 'move') send([3, 2, unitId, 1, 1, 20]);
-      if (operation === 'fire') send([3, 2, unitId, 1, 1, 1]);
+      if (operation === 'fire') send([3, 2, unitId, 1, 129, 20]);
+    }
+    // RESULT acknowledges a request. Keep the lease until this gun reports a new discharge.
+    let hasWeapon=false, first, fired, acknowledged=false, releasing=false;
+    function releaseAfterShot() {
+      if (releasing || !acknowledged || hasWeapon && !fired) return;
+      releasing=true;
+      send([6,4,stream]);
+    }
+    function observeGun(groups) {
+      if (operation!=='fire' || !hasWeapon || releasing) return;
+      const reading=weaponReading(groups);
+      if (!reading) return;
+      if (!first) {
+        first=reading;
+        send([17,3,stream,1,[]]);
+      } else if (reading.lastShotTick!=null && reading.lastShotTick>(first.lastShotTick??-1)) {
+        fired=reading;
+        releaseAfterShot();
+      }
     }
     function startMove() {
       const move = () => send([16, stream, ++sequence, input.x, input.y, input.climb]);
@@ -104,22 +131,32 @@ export async function wave(game, operation, input, signal) {
         if (code === 2 && id === 1) return request();
         if (code === 68 && id === 2 && operation === 'scan') return finish(resolve, scanResult(...args));
         if (code === 34 && id === 2) return finish(resolve, operation === 'cancel' || operation === 'cancelWorkshop' ? {cancelled:true} : {orderId:args[0]});
-        if (code === 34 && id === 3 && operation === 'fire') send([6, 4, stream]);
+        if (code === 34 && id === 3 && operation === 'fire') {
+          acknowledged=true;
+          releaseAfterShot();
+        }
         if (code === 4 && id === 2) {
           stream = args[0];
           if (operation === 'move') startMove();
-          if (operation === 'fire') send([17, 3, stream, 1, []]);
+          if (operation === 'fire') {
+            hasWeapon=!!(args[2]&128);
+            if (!hasWeapon) send([17, 3, stream, 1, []]);
+          }
         }
         if (stream !== undefined && id === stream && code === 64) {
           const [revision,tick,seq,groups] = args;
-          if (operation === 'snapshot') return finish(resolve, {revision,tick,appliedSeq:seq,groups});
+          if (operation === 'snapshot') return finish(resolve, {revision,tick,appliedSeq:seq,groups,weapon:weaponReading(groups)});
+          observeGun(groups);
           appliedSeq = seq;
         }
-        if (code === 65 && id === stream) appliedSeq = args[3];
+        if (code === 65 && id === stream) {
+          appliedSeq = args[3];
+          observeGun(args[4]);
+        }
         if (code === 96 && args[0] === 1 && args[1] === stream) return fail('NO_LINK');
-        if (code === 96 && args[0] === 4 && args[2]?.[0] !== 1) return fail('MISSION_ENDED');
+        if (code === 96 && args[0] === 4 && args[2]?.[0] !== 1 && !fired) return fail('MISSION_ENDED');
         if (code === 7 && id === 3) finish(resolve, {sentSeq:sequence, appliedSeq, released:true});
-        if (code === 7 && id === 4 && operation === 'fire') finish(resolve, {accepted:true, released:true});
+        if (code === 7 && id === 4 && operation === 'fire') finish(resolve, {accepted:true, released:true, ...fired});
       } catch { fail('WS_FRAME'); }
     });
     signal?.addEventListener('abort', abort, {once:true});

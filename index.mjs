@@ -6,7 +6,6 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import QRCode from 'qrcode';
 import { GameClient, GameError } from './game.mjs';
-import { CameraVideo } from './camera.mjs';
 import { wave } from './speedlink.mjs';
 import pkg from './package.json' with {type:'json'};
 
@@ -34,7 +33,6 @@ if (values['list-tools']) {
   process.exit(0);
 }
 const game = new GameClient(values.server, resolve(values['session-dir']), values.credentials && resolve(values.credentials));
-const video = new CameraVideo(game);
 const mcp = new McpServer({
   name:pkg.name, version, title:'W22NDC',
   websiteUrl:publicOrigin + '/mcp/',
@@ -44,7 +42,7 @@ const mcp = new McpServer({
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
 const unit = z.string().min(1).max(64).describe('Адрес локатора из list_locators или идентификатор дрона из наблюдения локатора.');
-const missions = ['recon','assembly','training-range','wave-speedlink','part-condition','camera-training','recovery'];
+const missions = ['recon','assembly','training-range','wave-speedlink','part-condition','recovery'];
 const mission = z.enum(missions);
 const channel = z.enum(['http','ws']).default('http').describe('Для WebSocket выберите ws. У дрона должен работать модуль связи.');
 const drone = {gameId:id, unitId:unit};
@@ -85,10 +83,9 @@ const order = z.xor([
 function register(name, description, fields, run, readOnly = false) {
   mcp.registerTool(name, {description, inputSchema:z.strictObject(fields), annotations:{readOnlyHint:readOnly}}, async (args, {signal}) => {
     try {
-      const {jpeg, png, ...value} = await run(args, signal);
+      const {png, ...value} = await run(args, signal);
       const content = [{type:'text', text:JSON.stringify(value)}];
       if (png) content.push({type:'image', mimeType:'image/png', data:png.toString('base64')});
-      if (jpeg) content.push({type:'image', mimeType:'image/jpeg', data:jpeg.toString('base64')});
       return {structuredContent:value, content};
     } catch (error) {
       const known = error instanceof GameError;
@@ -123,9 +120,9 @@ register('setup_room','В комнате с lobby каждый управляю�
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
 register('create_game','Создать учебную игру. С roomName начнётся ожидание готовности, без него миссия запустится сразу. Покажите человеку код наблюдателя.',
   {mission,...lobbyNames,includeQr}, async ({mission,includeQr,...names},s) => invite(await game.create(mission,s,names),'OBSERVER',includeQr));
-register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). С roomName нужны готовность и ручной старт. debug=true создаёт отладочный FFA с камерой DEBUG_SCOUT и входом по приглашению. Покажите игроку код своей стороны. Для входа на свободное место используйте room_invitation с ROOM.',
-  {...lobbyNames,mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true),debug:z.boolean().optional(),includeQr},
-  async ({mode,publicRoom,debug,includeQr,...names},s)=>invite(await game.createMatch(mode,publicRoom,debug,s,names),'CONTROL',includeQr));
+register('create_match','Создать «Поиск артефакта» (pvp) или «Полное уничтожение» (ffa). С roomName нужны готовность и ручной старт. Покажите игроку код своей стороны. Для входа на свободное место используйте room_invitation с ROOM.',
+  {...lobbyNames,mode:z.enum(['pvp','ffa']).default('pvp'),publicRoom:z.boolean().default(true),includeQr},
+  async ({mode,publicRoom,includeQr,...names},s)=>invite(await game.createMatch(mode,publicRoom,s,names),'CONTROL',includeQr));
 register('room_invitation','Показать 8-символьный код приглашения. CONTROL присоединяет к вашей стороне, OBSERVER открывает её обзор, ROOM даёт вход на свободное место в комнате. Наблюдателю доступен только OBSERVER.',
   {gameId:id,role:z.enum(['CONTROL','OBSERVER','ROOM','OPPONENT']),includeQr},async ({gameId,role,includeQr},s)=>{
     const {invitations,slots,preview}=await game.player(gameId,'/rooms/slots','GET',undefined,s);
@@ -135,10 +132,6 @@ register('room_invitation','Показать 8-символьный код пр�
     if (!code) throw new GameError('INVITATION_UNAVAILABLE','Для этой роли приглашение недоступно.');
     return invite({gameId,[field]:code},role,includeQr);
   },true);
-register('latest_photo','Посмотреть последний сделанный стороной снимок. Новый снимок не создаётся.',{gameId:id},async ({gameId},s)=>{
-  const photo=await game.player(gameId,'/camera/photo','GET',undefined,s,'image/jpeg');
-  return {...photo,available:!!photo.jpeg};
-},true);
 register('start_match','Владелец запускает именованную комнату после готовности всех управляющих. Для PvP нужны две стороны. Прежний FFA запускается при 2–4 занятых местах. Сверьте list_slots, запросите старт по команде игрока и проверьте фазу через get_game.',
   {gameId:id},async ({gameId},s)=>{await game.player(gameId,'/rooms/start','POST',undefined,s);return {started:true};});
 register('join_match','Занять свободное место в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
@@ -177,30 +170,30 @@ register('observe_side','Карта своей стороны: список об
 register('get_field','Исходный рельеф, границы, препятствия, позиции куч при старте и свой цех сборки. Положение и содержимое куч в текущий момент проверяйте через локаторы.',{gameId:id},
   (a,s)=>game.player(a.gameId,'/field','GET',undefined,s),true);
 const queueTarget={gameId:id,unitId:z.string().min(1).max(64).describe('ID своего дрона или workshop для цеха сборки.')};
-register('get_queue','Текущий приказ и очередь своего дрона или цеха. Для правок используйте идентификаторы приказов из current и queue.',queueTarget,
+register('get_queue','Приказы своего дрона или цеха. В running перечислены все выполняемые приказы, current повторяет первый. В queue находятся ожидающие. Для правок используйте ID из running и queue.',queueTarget,
   (a,s)=>game.player(a.gameId,route(a.unitId,'/queue'),'GET',undefined,s),true);
 const queuedId=z.number().int().positive();
-register('edit_queue','Удалить один приказ, обменять два приказа местами или очистить очередь вместе с текущим приказом. Если приказ уже завершён, перечитайте очередь.',{...queueTarget,edit:z.discriminatedUnion('action',[
+register('edit_queue','Удалить один приказ, обменять два приказа местами или очистить очередь вместе со всеми выполняемыми приказами. Два уже начатых приказа нельзя менять местами. Если приказ уже завершён, перечитайте очередь.',{...queueTarget,edit:z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('REMOVE'),orderId:queuedId}),
   z.strictObject({action:z.literal('SWAP'),orderId:queuedId,otherId:queuedId}),
   z.strictObject({action:z.literal('CLEAR')})
 ])},async (a,s)=>{await game.player(a.gameId,route(a.unitId,'/queue'),'POST',a.edit,s);return {updated:true};});
-register('inspect_drones','Прочитать полное состояние видимых дронов через указанный локатор. installedParts содержит состояние каждой детали. Только свои дроны имеют orders.available, current и queue. Пропущенный ID не виден.',{
+register('inspect_drones','Прочитать полное состояние видимых дронов через указанный локатор. installedParts содержит состояние каждой детали. У вооружённых видны weaponHeadingRadians, weaponElevationRadians и lastShotTick. Только свои дроны имеют orders с available, running, current и queue. Пропущенный ID не виден.',{
   ...drone,unitIds:z.array(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)).min(1).max(64)
 },({gameId,unitId,unitIds},s)=>game.player(gameId,locatorPath(unitId)+'/drones/query','POST',{unitIds},s),true);
-register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. В FFA model.parts перечисляет видимые установленные детали, включая повторные экземпляры. В arena.systems смотрите собственное оснащение, состояние цеха и контакты ПВО. Только локатор с прямой видимостью показывает AIM в objects. Приказы соперника скрыты. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
+register('scan_locator','Прочитать состояние локатора, видимые объекты, маршруты связи и доступную телеметрию союзников, мастерской и груза. В FFA model.parts перечисляет видимые установленные детали, включая повторные экземпляры. В arena.systems смотрите собственное оснащение, состояние цеха и контакты ПВО. Только локатор с прямой видимостью показывает AIM в objects. Для своих машин activeOrderIds перечисляет одновременно выполняемые приказы. Направление оружия и подтверждённый тик выстрела видны в weaponHeadingRadians, weaponElevationRadians и lastShotTick. Приказы соперника скрыты. Координаты в метрах. В PvP контакты artifact:pile:<pileId> и artifact:unit:<unitId> означают распознанный тайник и видимого носителя.',drone,
   ({gameId,unitId},s) => game.player(gameId,locatorPath(unitId),'GET',undefined,s), true);
 register('report_locator','Просканировать видимые кучи для своей стороны и передать результат наблюдения для цели миссии. Возвращает видимые объекты в метрах.',{...drone, transport:channel},
   (a,s) => a.transport === 'ws' ? wave(game,'scan',a,s) : game.player(a.gameId,locatorPath(a.unitId)+'/report','POST',undefined,s));
 register('get_order_outcome','Прочитать сохранённый итог приказа по номеру и pileId, если приказ создал или изменил кучу. HTTP_404 означает, что исход ещё не записан или вышел из истории.',{
   gameId:id, orderId:z.number().int().positive()
 }, ({gameId,orderId},s) => game.player(gameId,'/orders/'+orderId,'GET',undefined,s), true);
-register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Результат постановки в очередь — orderId. В FFA для TAKE можно указать один осмотренный ID. LOAD_RAW и PASS_RAW требуют metal и electronics. REFIT на соседней собственной машине выполняет мультитул. targetPartId снимает деталь, partIds с одним ID устанавливает запчасть из груза мастера, вместе они задают замену. Заряд по ID виден в arena.systems.batteries. PATCH выполняет дрон с мультитулом. В targetPartId можно выбрать установленный узел для ремонта. При нулевом состоянии нужен донор того же вида с ненулевой прочностью. Один ID в partIds выбирает донора для PATCH, видимый узел для точного FIRE или собственный магазин для REARM. Чтобы сменить пустой или сломанный магазин союзника, отдайте REARM снабженцу с манипулятором. Укажите targetUnitId союзника и обязательно partIds с одним ID магазина из груза снабженца. Сохраняйте контакт на земле 8 с до REARMED. HANDOFF только передаёт груз. FLARE, RELEASE, SALVO и TOUCH срабатывают без ожидания очереди. SWAP_CPU требует держаться рядом с целью. BOARD_SWAP при контакте закрепляет паука на крыше, замена занимает на 0,6 с дольше. Оба приказа принимают targetUnitId наземного противника. Высота z отсчитывается от нулевой отметки карты и ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
+register('send_order','Передать универсальный приказ дрону с этим действием в units[].orders. Сервер автоматически совмещает совместимые действия, включая движение и огонь. Следите за каждым orderId отдельно. В FFA для TAKE можно указать один осмотренный ID. LOAD_RAW и PASS_RAW требуют metal и electronics. REFIT на соседней собственной машине выполняет мультитул. targetPartId снимает деталь, partIds с одним ID устанавливает запчасть из груза мастера, вместе они задают замену. Заряд по ID виден в arena.systems.batteries. PATCH выполняет дрон с мультитулом. В targetPartId можно выбрать установленный узел для ремонта. При нулевом состоянии нужен донор того же вида с ненулевой прочностью. Один ID в partIds выбирает донора для PATCH, видимый узел для точного FIRE или собственный магазин для REARM. Чтобы сменить пустой или сломанный магазин союзника, отдайте REARM снабженцу с манипулятором. Укажите targetUnitId союзника и обязательно partIds с одним ID магазина из груза снабженца. Сохраняйте контакт на земле 8 с до REARMED. HANDOFF только передаёт груз. FLARE, RELEASE и TOUCH срабатывают без ожидания очереди. SWAP_CPU требует держаться рядом с целью. BOARD_SWAP при контакте закрепляет паука на крыше, замена занимает на 0,6 с дольше. Оба приказа принимают targetUnitId наземного противника. Высота z отсчитывается от нулевой отметки карты и ограничена arena.maxAltitudeMeters.',{...drone, transport:channel, order},
   (a,s) => {
     if (a.transport !== 'ws') return game.player(a.gameId,route(a.unitId,'/orders'),'POST',a.order,s);
     return wave(game,'order',a,s);
   });
-register('cancel_orders','Отменить активный и ожидающие приказы указанного дрона.',{...drone, transport:channel}, async (a,s) => {
+register('cancel_orders','Отменить все выполняемые и ожидающие приказы указанного дрона.',{...drone, transport:channel}, async (a,s) => {
   if (a.transport === 'ws') return wave(game,'cancel',a,s);
   await game.player(a.gameId,route(a.unitId,'/orders'),'DELETE',undefined,s);
   return {cancelled:true};
@@ -228,27 +221,15 @@ register('cancel_workshop','Отменить одну активную или о
     await game.player(a.gameId,'/workshop/actions/'+a.orderId,'DELETE',undefined,s);
     return {cancelled:true};
   });
-register('speedlink_snapshot','Один полный снимок доступных групп по WebSocket без захвата управления. Строки протокола содержат сантиметры.',{
-  ...drone, mask:z.number().int().min(1).max(127).default(71)
+register('speedlink_snapshot','Один полный снимок доступных групп по WebSocket без захвата управления. Координаты в группах даны в сантиметрах. Маска 128 добавляет доступную ориентацию орудия и тик выстрела, поле weapon содержит углы в радианах.',{
+  ...drone, mask:z.number().int().min(1).max(255).default(199)
 }, (a,s) => wave(game,'snapshot',a,s), true);
 const axis = z.number().int().min(-100).max(100);
 register('speedlink_move','Передавать вектор движения по WebSocket с частотой 20 Гц заданное время, отправить нулевой ввод и освободить канал.',{
   ...drone, x:axis, y:axis, climb:axis.default(0), durationMs:z.number().int().min(50).max(2000)
 }, (a,s) => wave(game,'move',a,s));
-register('speedlink_fire','Отправить непосредственное действие учебного выстрела на «Полигоне». Нужны исправный модуль связи и свободный канал управления боевым дроном.',drone,
+register('speedlink_fire','Сделать учебный выстрел на «Полигоне» и дождаться lastShotTick при доступной телеметрии. Нужны исправный модуль связи и свободный канал управления боевым дроном.',drone,
   (a,s) => wave(game,'fire',a,s));
-register('camera_aim','Повернуть камеры «Связного» или DEBUG_SCOUT в отладочном FFA. Абсолютные мировые углы в градусах. Положительный pitch поднимает взгляд.',{
-  gameId:id, yawDegrees:z.number().min(-180).max(180), pitchDegrees:z.number().min(-80).max(80)
-}, async ({gameId,...angles},s) => {
-  await game.player(gameId,'/camera/aim','POST',angles,s);
-  return {aimed:true,...angles};
-});
-register('camera_photo','Получить JPEG с камеры «Связного» и игровой тик снимка.',{gameId:id},
-  ({gameId},s) => game.player(gameId,'/camera/photo','POST',undefined,s,'image/jpeg'));
-register('camera_video','Открыть трансляцию на заданное время после первого кадра. Для «Связного» возвращает число кадров, тики и последний JPEG. В отладочном FFA передайте debug=true для получения последней 3D-сцены DEBUG_SCOUT.',{
-  gameId:id, durationMs:z.number().int().min(250).max(20000).default(7000), debug:z.boolean().default(false)
-}, ({gameId,durationMs,debug},s) => video.record(gameId,durationMs,s,debug));
-register('camera_video_stop','Остановить трансляцию, открытую этим процессом адаптера.',{gameId:id}, async ({gameId}) => video.stop(gameId));
 register('disconnect_center','Завершить учебную игру, закрыть ожидающую комнату PvP или сдаться в начатом матче. Вызывается по явной команде игрока.',{gameId:id},
   async ({gameId},s) => {
     await game.player(gameId,'/center/link','DELETE',undefined,s);

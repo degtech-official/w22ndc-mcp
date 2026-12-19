@@ -42,8 +42,8 @@ export class GameClient {
     throw new GameError('CREDENTIALS_MISSING', 'Передайте путь к файлу игрока через --credentials. Проверьте server и gameId.');
   }
 
-  async request(path, method = 'GET', body, token, signal, accept = 'application/json', gameId, retries=2) {
-    const headers = { Accept: accept };
+  async request(path, method = 'GET', body, token, signal, gameId, retries=2) {
+    const headers = { Accept: 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
     if (gameId) headers['X-Game-Id'] = gameId;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -59,13 +59,9 @@ export class GameClient {
         const code = /^[A-Z_]{1,48}$/.test(detail?.error || '') ? detail.error : 'HTTP_' + result.status;
         if (result.status===429 && code==='ORDER_RATE_LIMIT' && retries>0 && Number.isFinite(detail.retryAfterMs)) {
           await new Promise(resolve=>setTimeout(resolve,Math.min(1100,Math.max(1,detail.retryAfterMs))+5));
-          return this.request(path,method,body,token,signal,accept,gameId,retries-1);
+          return this.request(path,method,body,token,signal,gameId,retries-1);
         }
         throw new GameError(code, 'Игровой сервер вернул HTTP ' + result.status + '.', result.status);
-      }
-      if (accept === 'image/jpeg') {
-        const tick = result.headers.get('x-game-tick');
-        return {tick:tick === null ? null : Number(tick), jpeg:Buffer.from(await result.arrayBuffer())};
       }
       return await result.json();
     } catch (error) {
@@ -79,8 +75,8 @@ export class GameClient {
     return this.save(await this.request('games', 'POST', {mode:'campaign', campaign:{mission},...names}, undefined, signal));
   }
 
-  async createMatch(mode, publicRoom, debug, signal, names={}) {
-    return this.save(await this.request('games','POST',{mode,publicRoom:debug ? false : publicRoom,debug,...names},undefined,signal));
+  async createMatch(mode, publicRoom, signal, names={}) {
+    return this.save(await this.request('games','POST',{mode,publicRoom,...names},undefined,signal));
   }
 
   async joinMatch(gameId, signal) {
@@ -139,7 +135,7 @@ export class GameClient {
     }
   }
 
-  async player(id, path, method, body, signal, accept) {
-    return this.request(path.slice(1), method, body, await this.token(id), signal, accept, id);
+  async player(id, path, method, body, signal) {
+    return this.request(path.slice(1), method, body, await this.token(id), signal, id);
   }
 }
