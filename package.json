@@ -1,6 +1,6 @@
 {
   "name": "w22ndc-mcp",
-  "version": "0.0.45-r.0",
+  "version": "0.0.46-r.0",
   "private": true,
   "type": "module",
   "engines": {
