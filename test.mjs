@@ -451,7 +451,17 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.deepEqual(view.arena.systems.shop.lines[0].exit,bay.exit);
   assert.deepEqual(view.arena.workshop.exit,bay.exit);
   assert.deepEqual(view.arena.systems.shop.lines[0].blocking,[]);
-  assert.equal(view.arena.workshop.layout.reserved.depthMeters,33.2);
+  const layout=view.arena.workshop.layout;
+  assert.equal(layout.reserved.widthMeters,33.2);
+  assert.equal(layout.reserved.depthMeters,16);
+  assert.equal(layout.facingX,0);
+  assert.equal(layout.expansionY,0);
+  assert.equal(Math.abs(layout.facingY),1);
+  assert.equal(Math.abs(layout.expansionX),1);
+  assert.equal(bay.position.y,view.arena.base.position.y);
+  assert.equal(bay.position.x,view.arena.base.position.x+12*layout.expansionX);
+  assert.equal(bay.gate.x,bay.exit.x);
+  assert.equal(bay.exit.y,bay.gate.y+2.5*layout.facingY);
   assert.equal(view.arena.systems.units['blue-scout'].flare,true);
   assert.ok(!view.arena.systems.units['red-scout']);
   const checkResult=async (tool,params,expected)=>{
