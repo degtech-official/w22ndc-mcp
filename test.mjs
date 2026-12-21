@@ -76,7 +76,8 @@ test('WebSocket preserves part IDs, integer resources and map units',async()=>{
     [{type:'RELEASE'},29,[]],
     [{type:'SALVO',target:{x:22.71,y:8}},30,[2271,800]],
     [{type:'PULSE'},31,[]],
-    [{type:'UNLOAD_RAW'},32,[]]
+    [{type:'UNLOAD_RAW'},32,[]],
+    [{type:'DETACH_TRAIN'},41,[]]
   ];
   for (const [command,code,data] of cases)
     assert.deepEqual(orderPacket('unit',command),[32,2,'unit',code,data]);
@@ -574,6 +575,12 @@ test('range orders keep their route, and direct fire waits for the real shot', {
   await move('scout',40,36);
   await ok(mcp,'report_locator',scout);
   await action('workshop','DEPLOY_COLLECTOR');
+  // Both entry points must reach the same order validator, including a real
+  // negative result from the workshop when the tractor has no carts yet.
+  for (const transport of ['http','ws']) {
+    const {orderId}=await ok(mcp,'send_order',{gameId,unitId:'collector',transport,order:{type:'DETACH_TRAIN'}});
+    await wait(orderId,'EMPTY_TOW');
+  }
   for(const [x,y] of [[28,34],[49,34],[49.6,24]])await move('collector',x,y);
   await collect('FACE_PILE',{pileId:1});
   await collect('TAKE',{pileId:1});
@@ -588,6 +595,14 @@ test('range orders keep their route, and direct fire waits for the real shot', {
   }
   for(const [x,y] of [[49,34],[28,34],[21,11],[20,11]])await move('collector',x,y);
   await collect('UNLOAD');
+  for (let i=0;;i++) {
+    const {workshop}= (await ok(mcp,'scan_locator',scout)).telemetry;
+    assert.equal(workshop.reception.carriers,2);
+    assert.equal(workshop.reception.carrierRadiusMeters,40);
+    if (!workshop.reception.parked.length && !workshop.reception.flights.length) break;
+    assert.ok(i<120,'delivery timeout');
+    await new Promise(resolve=>setTimeout(resolve,125));
+  }
   await move('collector',20,7);
   await action('workshop','ASSEMBLE',{},'ASSEMBLED');
   await move('scout',60,31);
