@@ -24,6 +24,7 @@ export class GameClient {
     this.folder = join(directory, createHash('sha256').update(this.origin).digest('hex'));
     this.credentials = credentials;
     this.sessions = new Map();
+    this.presence = new Map();
     this.joinRequests = new Map();
     this.roomCodes = new Map();
   }
@@ -71,6 +72,50 @@ export class GameClient {
     }
   }
 
+  // A stored credential alone never holds a seat. Connect opens presence only
+  // for this process and this exact credential, including while planning.
+  stopPresence(id) {
+    clearInterval(this.presence.get(id));
+    this.presence.delete(id);
+  }
+
+  keepConnected(id, token) {
+    this.stopPresence(id);
+    let busy = false;
+    const stop = () => { if (this.presence.get(id) === timer) this.stopPresence(id); };
+    const timer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const session = await this.request('session','GET',undefined,token,undefined,id);
+        if (!['WAITING','RUNNING'].includes(session.phase)) stop();
+      } catch (error) {
+        if ([401,403,404,410].includes(error.status)) stop();
+      } finally { busy = false; }
+    }, 3500);
+    timer.unref();
+    this.presence.set(id, timer);
+  }
+
+  async connect(id, signal) {
+    const token = await this.token(id);
+    const session = await this.request('session','GET',undefined,token,signal,id);
+    if (session.team && ['WAITING','RUNNING'].includes(session.phase)) {
+      const room = await this.request('rooms/slots','GET',undefined,token,signal,id);
+      if (room.crew?.commanders.some(member => member.self)) this.keepConnected(id, token);
+    }
+    return session;
+  }
+
+  async decide(gameId, agree, signal, legacy = false) {
+    const reply = legacy
+      ? await this.player(gameId,'/center/link','DELETE',undefined,signal)
+      : await this.player(gameId,'/rooms/surrender','POST',{agree},signal);
+    if (reply.surrender === 'PENDING') return legacy ? {disconnected:false,...reply} : reply;
+    if (agree) this.stopPresence(gameId);
+    return legacy ? {disconnected:true} : {surrender:agree ? 'APPROVED' : 'WITHDRAWN'};
+  }
+
   async create(mission, signal, names={}) {
     return this.save(await this.request('games', 'POST', {mode:'campaign', campaign:{mission},...names}, undefined, signal));
   }
@@ -79,18 +124,18 @@ export class GameClient {
     return this.save(await this.request('games','POST',{mode,publicRoom,...names},undefined,signal));
   }
 
-  async joinMatch(gameId, signal) {
+  async joinMatch(gameId, signal, playerName) {
     try { await this.token(gameId); throw new GameError('ALREADY_JOINED','Для этой игры уже сохранён токен участника. Вызовите connect_game.'); }
     catch (error) { if (error.code !== 'CREDENTIALS_MISSING') throw error; }
     if (!this.joinRequests.has(gameId)) this.joinRequests.set(gameId,randomUUID());
-    return this.save(await this.request(`games/${gameId}/join`,'POST',{requestId:this.joinRequests.get(gameId)},undefined,signal));
+    return this.save(await this.request(`games/${gameId}/join`,'POST',{requestId:this.joinRequests.get(gameId),playerName},undefined,signal));
   }
 
-  async joinCode(roomCode, signal) {
+  async joinCode(roomCode, signal, playerName) {
     const knownGame = this.roomCodes.get(roomCode);
     if (knownGame) throw new GameError("ALREADY_JOINED", "Комната уже подключена. Используйте её gameId.", 409);
     if (!this.joinRequests.has(roomCode)) this.joinRequests.set(roomCode, randomUUID());
-    return this.save(await this.request("rooms/join", "POST", {roomCode, requestId:this.joinRequests.get(roomCode)}, undefined, signal));
+    return this.save(await this.request("rooms/join", "POST", {roomCode, playerName, requestId:this.joinRequests.get(roomCode)}, undefined, signal));
   }
 
   async releaseSlot(gameId, signal) {
@@ -104,7 +149,11 @@ export class GameClient {
   }
 
   async leaveRoom(gameId, signal) {
-    await this.player(gameId, "/rooms/membership", "DELETE", undefined, signal);
+    const room = await this.player(gameId,'/rooms/slots','GET',undefined,signal);
+    if (room.players.some(person => person.self)) {
+      await this.player(gameId,'/rooms/membership','DELETE',undefined,signal);
+    }
+    this.stopPresence(gameId);
     this.sessions.delete(gameId);
     this.joinRequests.delete(gameId);
     for (const [code,id] of this.roomCodes) {
@@ -122,6 +171,8 @@ export class GameClient {
     }
     const room = {...(controlCode ? {controlCode} : {}), ...(team ? {team} : {}), ...(roomCode ? {roomCode} : {}), ...(mission ? {mission} : {}), ...(observationCode ? {observationCode} : {}), ...(role ? {role} : {})};
     this.sessions.set(gameId, token);
+    if (team && role === 'PLAYER') this.keepConnected(gameId, token);
+    else this.stopPresence(gameId);
     if (roomCode) this.roomCodes.set(roomCode, gameId);
     const temporary = join(this.folder, randomUUID() + '.tmp');
     try {

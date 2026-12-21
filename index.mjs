@@ -38,7 +38,7 @@ const mcp = new McpServer({
   websiteUrl:publicOrigin + '/mcp/',
   icons:[{src:publicOrigin + '/assets/chassis-mark.png', mimeType:'image/png', sizes:['192x192']}]
 }, {
-  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты покажите человеку invitation.code, invitation.role и invitation.url, если есть. Для отдельного сервера сообщите invitation.server. Только по просьбе пользователя передайте includeQr=true и приложите полученный PNG. Для существующей комнаты используйте room_invitation с нужной ролью.'
+  instructions:'Управление игровой симуляцией W22NDC по API v2. Откройте список локаторов и запросите их наблюдения. Сопоставляйте принятый orderId с фактическим результатом. После создания комнаты покажите человеку invitation.code, invitation.role и invitation.url, если есть. Для отдельного сервера сообщите invitation.server. Только по просьбе пользователя передайте includeQr=true и приложите полученный PNG. Для существующей комнаты используйте room_invitation с нужной ролью. В PvP все командующие одной стороны равноправны. Перед сменой задачи проверьте crew в list_slots. Сдача стороны и личный выход требуют прямого указания игрока.'
 });
 const id = z.uuid().describe('UUID игры из create_game или от игрока.');
 const unit = z.string().min(1).max(64).describe('Адрес локатора из list_locators или идентификатор дрона из наблюдения локатора.');
@@ -114,7 +114,7 @@ const route = (u, suffix) => '/units/' + encodeURIComponent(u) + suffix;
 register('server_version','Версия, номер сборки и SHA выбранного игрового сервера.',{}, (_,s) => game.request('version','GET',undefined,undefined,s), true);
 const lobbyNames={roomName:z.string().trim().min(1).max(48).optional(),playerName:z.string().trim().max(32).optional()};
 register('room_maps','Схемы карт для выбора сценария. Ключи соответствуют mission.',{},(_,s)=>game.request('public/maps','GET',undefined,undefined,s),true);
-register('setup_room','В комнате с lobby каждый управляющий подтверждает ready. Владелец меняет roomName, первый игрок стороны выбирает position от 1 до числа баз, 0 для случайной. Меняйте одно поле за вызов.',
+register('setup_room','В комнате с lobby каждый командующий подтверждает ready. Владелец меняет roomName, любой командующий стороны выбирает position от 1 до числа баз, 0 для случайной. Меняйте одно поле за вызов.',
   {gameId:id,roomName:lobbyNames.roomName,ready:z.boolean().optional(),position:z.number().int().min(0).max(4).optional()},
   async ({gameId,...action},s)=>{await game.player(gameId,'/rooms/setup','POST',action,s);return {updated:true};});
 register('public_rooms','Список опубликованных открытых комнат выбранного сервера.',{}, (_,s) => game.request('public/rooms','GET',undefined,undefined,s), true);
@@ -132,26 +132,27 @@ register('room_invitation','Показать 8-символьный код пр�
     if (!code) throw new GameError('INVITATION_UNAVAILABLE','Для этой роли приглашение недоступно.');
     return invite({gameId,[field]:code},role,includeQr);
   },true);
-register('start_match','Владелец запускает именованную комнату после готовности всех управляющих. Для PvP нужны две стороны. Прежний FFA запускается при 2–4 занятых местах. Сверьте list_slots, запросите старт по команде игрока и проверьте фазу через get_game.',
+register('start_match','Владелец запускает именованную комнату после готовности всех командующих. Для PvP нужны две стороны. Прежний FFA запускается при 2–4 занятых местах. Сверьте list_slots, запросите старт по команде игрока и проверьте фазу через get_game.',
   {gameId:id},async ({gameId},s)=>{await game.player(gameId,'/rooms/start','POST',undefined,s);return {started:true};});
 register('join_match','Занять свободное место в матче по ID. Берите ID из public_rooms или от создателя комнаты. Возвращает team и сохраняет токен локально.',
-  {gameId:id},({gameId},s)=>game.joinMatch(gameId,s));
-register('join_room','Войти по ключу или ссылке W22NDC. По результату проверьте role, затем get_game и list_slots с полученным gameId.',
-  {roomCode:z.string().trim().regex(/^(?:[23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjklmnpqrstuvwxyz]{8}|https:\/\/w22ndc\.sknt\.ru\/(?:mcp\/(?:(?:watch|play|room)\/)?|join\/#)[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}\/?)$/)},
-  ({roomCode},s) => {
+  {gameId:id,playerName:lobbyNames.playerName},({gameId,playerName},s)=>game.joinMatch(gameId,s,playerName));
+register('join_room','Войти по ключу или ссылке W22NDC. CONTROL даёт равные права на стороне, OBSERVER открывает обзор. Укажите своё playerName. Проверьте role, затем get_game и list_slots.',
+  {playerName:lobbyNames.playerName,roomCode:z.string().trim().regex(/^(?:[23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjklmnpqrstuvwxyz]{8}|https:\/\/w22ndc\.sknt\.ru\/(?:mcp\/(?:(?:watch|play|room)\/)?|join\/#)[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}\/?)$/)},
+  ({roomCode,playerName},s) => {
     if (roomCode.startsWith('https:') && game.origin !== publicOrigin)
       throw new GameError('SERVER_MISMATCH','Ссылка ведёт на публичный сервер W22NDC. Проверьте адрес адаптера.');
     const code=roomCode.replace(/\/$/,'').slice(-8).toUpperCase();
-    return game.joinCode(code,s);
+    return game.joinCode(code,s,playerName);
   });
 const view = ({gameId},s) => game.player(gameId,'/session','GET',undefined,s);
-register('connect_game','Проверить полномочия сохранённой сессии и получить её фазу и задачи.',{gameId:id}, view, true);
+register('connect_game','Вернуться с сохранённым доступом и узнать фазу и задачи. Командующий восстанавливает связь в течение 60 секунд после обрыва.',{gameId:id},
+  ({gameId},s)=>game.connect(gameId,s));
 register('get_game','Получить фазу и цели сессии. Обзор и связь запрашиваются через локаторы.',{gameId:id}, view, true);
-register('list_slots','Получить места управления, владельца комнаты и схему арены перед стартом.',{gameId:id},
+register('list_slots','Места, владелец, схема арены и crew своей стороны. Показывает командующих, связь, авторов последних приказов и согласие на сдачу.',{gameId:id},
   ({gameId},s) => game.player(gameId,'/rooms/slots','GET',undefined,s), true);
 register('change_team','Перейти на свободную команду до старта PvP. Возвращает новый код наблюдения.',
   {gameId:id,team:z.enum(['BLUE','RED','GREEN','AMBER'])},({gameId,team},s)=>game.changeTeam(gameId,team,s));
-register('leave_room','Выйти из комнаты по прямому указанию игрока. В активном PvP сторона выбывает. Если вышел последний игрок, комната удаляется.',
+register('leave_room','Выйти лично по прямому указанию игрока. При добровольном выходе последнего командующего в активном PvP сторона проигрывает. Наблюдатели остаются зрителями.',
   {gameId:id},({gameId},s)=>game.leaveRoom(gameId,s));
 register('release_slot','Освободить единственное место управления в кампании и перейти в наблюдение. Вызывается по команде игрока.',{gameId:id},
   ({gameId},s)=>game.releaseSlot(gameId,s));
@@ -230,9 +231,8 @@ register('speedlink_move','Передавать вектор движения п
 }, (a,s) => wave(game,'move',a,s));
 register('speedlink_fire','Сделать учебный выстрел на «Полигоне» и дождаться lastShotTick при доступной телеметрии. В полном магазине 12 выстрелов. Нужны исправный модуль связи и свободный канал управления боевым дроном.',drone,
   (a,s) => wave(game,'fire',a,s));
-register('disconnect_center','Завершить учебную игру, закрыть ожидающую комнату PvP или сдаться в начатом матче. Вызывается по явной команде игрока.',{gameId:id},
-  async ({gameId},s) => {
-    await game.player(gameId,'/center/link','DELETE',undefined,s);
-    return {disconnected:true};
-  });
+register('vote_surrender','Только по прямой команде игрока. Проголосовать за сдачу стороны в PvP (agree=true) или отозвать голос. За 30 секунд требуется согласие всех командующих стороны.',{gameId:id,agree:z.boolean()},
+  ({gameId,agree},s)=>game.decide(gameId,agree,s));
+register('disconnect_center','Только по прямой команде игрока. Завершить учебную игру, закрыть ожидающую комнату PvP или дать согласие на сдачу. PENDING означает ожидание остальных голосов.',{gameId:id},
+  ({gameId},s)=>game.decide(gameId,true,s,true));
 await mcp.connect(new StdioServerTransport());

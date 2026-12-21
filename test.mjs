@@ -103,7 +103,7 @@ test('discovery, credential isolation and errors through a real stdio client',as
   const origin = 'http://127.0.0.1:' + server.address().port;
   const first = await client(t,origin,dir);
   const tools = (await first.listTools()).tools;
-  assert.equal(tools.length,35);
+  assert.equal(tools.length,36);
   assert.ok(!tools.some(t=>t.name.startsWith('camera_') || t.name==='latest_photo'));
   const props=name=>tools.find(tool=>tool.name===name).inputSchema.properties;
   assert.ok(!Object.hasOwn(props('create_match'),'debug'));
@@ -501,6 +501,44 @@ test('FFA four seats, explicit host launch and side-specific observations', {ski
   assert.equal((await ok(host,'get_game',{gameId})).winner,'BLUE');
 });
 
+test('commander consent, visible authors and private team orders across four clients', {skip:!process.env.W22_TEST_SERVER}, async t => {
+  const members = [];
+  for (let i=0; i<4; i++) members.push(await client(t,process.env.W22_TEST_SERVER,await localFolder(t)));
+  const [first, second, viewer, opponent] = members;
+  const room = await ok(first,'create_match',{mode:'ffa',playerName:'Ирис',publicRoom:false});
+  const {gameId,controlCode,observationCode,roomCode} = room;
+  assert.equal((await ok(second,'join_room',{roomCode:controlCode,playerName:'Беркут'})).team,'BLUE');
+  assert.equal((await ok(viewer,'join_room',{roomCode:observationCode})).role,'OBSERVER');
+  await ok(opponent,'join_room',{roomCode,playerName:'Ветер'});
+  await ok(first,'start_match',{gameId});
+  const slots = who => ok(who,'list_slots',{gameId});
+  const allies = (await slots(second)).crew.commanders;
+  assert.deepEqual(allies.map(c => [c.name,c.self]),[['Ирис',false],['Беркут',true]]);
+  const flare = {gameId,unitId:'blue-scout',order:{type:'FLARE'}};
+  const {orderId} = await ok(second,'send_order',{...flare,transport:'ws'});
+  const data = await slots(first);
+  assert.equal(data.crew.orders[0].commanderId, allies[1].id);
+  assert.equal(data.crew.orders[0].orderId, orderId);
+  const check = await slots(viewer);
+  assert.equal(check.crew.orders[0].name, 'Беркут');
+  assert.ok(!check.invitations.controlCode);
+  assert.equal((await slots(opponent)).crew.orders.length,0);
+  assert.ok((await call(viewer,'send_order',flare)).isError);
+  const vote = (who,agree) => ok(who,'vote_surrender',{gameId,agree});
+  assert.ok((await call(viewer,'vote_surrender',{gameId,agree:true})).isError);
+  const pending = await ok(first,'disconnect_center',{gameId});
+  assert.equal(pending.disconnected,false);
+  assert.equal(pending.surrender,'PENDING');
+  assert.equal(pending.required,2);
+  assert.equal((await vote(first,false)).surrender,'WITHDRAWN');
+  assert.equal((await vote(second,true)).votes,1);
+  assert.equal((await ok(opponent,'get_game',{gameId})).phase,'RUNNING');
+  assert.equal((await vote(first,true)).surrender,'APPROVED');
+  assert.equal((await ok(viewer,'get_game',{gameId})).phase,'FAILED');
+  assert.equal((await ok(opponent,'get_game',{gameId})).winner,'RED');
+  for (const who of [viewer,second,first,opponent]) await ok(who,'leave_room',{gameId});
+});
+
 test('named campaign waits for confirmation, then launches', {skip:!process.env.W22_TEST_SERVER}, async t => {
   const host=await client(t,process.env.W22_TEST_SERVER,await localFolder(t));
   const maps=await ok(host,'room_maps',{});
@@ -593,7 +631,7 @@ test('range orders keep their route, and direct fire waits for the real shot', {
     await collect('TAKE',{pileId:1});
     await collect('PUT_CARGO');
   }
-  for(const [x,y] of [[49,34],[28,34],[21,11],[20,11]])await move('collector',x,y);
+  for(const [x,y] of [[49,34],[28,34],[20,27],[20,15]])await move('collector',x,y);
   await collect('UNLOAD');
   for (let i=0;;i++) {
     const {workshop}= (await ok(mcp,'scan_locator',scout)).telemetry;

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { GameError } from './game.mjs';
 
-const reasons = ['UNKNOWN','UNAUTHORIZED','NO_LINK','NO_SPEEDLINK','UNIT_BUSY','CONTROL_REQUIRED','INVALID_INPUT','UNKNOWN_CODE','UNKNOWN_STREAM','LIMIT_REACHED','MISSION_ENDED'];
+const reasons = ['UNKNOWN','UNAUTHORIZED','NO_LINK','NO_SPEEDLINK','UNIT_BUSY','CONTROL_REQUIRED','INVALID_INPUT','UNKNOWN_CODE','UNKNOWN_STREAM','LIMIT_REACHED','MISSION_ENDED','ORDER_RATE_LIMIT','COMMAND_CONFLICT'];
 const kinds = ['UNKNOWN','WALL','PILE','DRONE','TARGET','CENTER','WORKSHOP','TRAILER','AIM'];
 const orderCodes = {GO:1, TURN:2, FACE_PILE:3, INSPECT:7, TAKE:8, PUT_CARGO:9, PUT_GROUND:10, HITCH:11, DETACH:12, UNLOAD:13, FIRE:15, REPAIR:16, REARM:17, DROP_CARGO:18, DISASSEMBLE:19,
   LOAD_ID:20, LOAD_RAW:21, HANDOFF:22, PASS_RAW:23, PATCH:24, SWAP_CPU:25, FLARE:26, SERVICE:27, TOUCH:28, RELEASE:29, SALVO:30, PULSE:31, UNLOAD_RAW:32,
@@ -126,7 +126,6 @@ export async function wave(game, operation, input, signal) {
           stop=setTimeout(()=>{if(!done)request();},Math.min(150,Math.max(1,args[1]))+5);
           return;
         }
-        if (code===127 && args[0]===11) return fail('ORDER_RATE_LIMIT');
         if (code === 127) return fail(reasons[args[0]] || 'WS_ERROR');
         if (code === 2 && id === 1) return request();
         if (code === 68 && id === 2 && operation === 'scan') return finish(resolve, scanResult(...args));
